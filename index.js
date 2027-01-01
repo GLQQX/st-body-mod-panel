@@ -13,7 +13,7 @@ import {
 import { downloadCompanionWorldbook } from './worldbook-builder.js';
 
 const EXT_KEY = 'st-body-mod-panel';
-const LOCAL_VERSION = '3.1.3';
+const LOCAL_VERSION = '3.1.4';
 const REPO_SLUG = 'GLQQX/st-body-mod-panel';
 const REPO_BRANCH = 'main';
 const STATE_LS_KEY = 'stbmp:ui:v3';
