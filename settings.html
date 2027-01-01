@@ -1,7 +1,7 @@
 <div class="stbmp-ext-settings">
   <div class="inline-drawer">
     <div class="inline-drawer-toggle inline-drawer-header">
-      <b>🧬 人物改造与玩法配置台</b>
+      <b>🧬 人物改造与玩法配置台 (v3.1.0)</b>
       <div class="inline-drawer-icon fa-solid fa-circle-chevron-down down"></div>
     </div>
     <div class="inline-drawer-content">
@@ -12,7 +12,7 @@
         </label>
         <label class="checkbox_label" for="stbmp_set_auto_add_char">
           <input id="stbmp_set_auto_add_char" type="checkbox" />
-          <span>切换角色卡/聊天时，若当前清单为空则自动添加当前角色</span>
+          <span>切换聊天时，若当前清单为空则自动添加识别到的首位角色</span>
         </label>
         <label class="checkbox_label" for="stbmp_set_isolate_chat">
           <input id="stbmp_set_isolate_chat" type="checkbox" />
@@ -24,8 +24,21 @@
         </label>
         <label class="checkbox_label" for="stbmp_set_legacy_phone_tag">
           <input id="stbmp_set_legacy_phone_tag" type="checkbox" />
-          <span>自拍汇报开关附带 &lt;blackmail_phone&gt; 专属标签（兼容特定手机卡）</span>
+          <span>自拍汇报开关附带 &lt;blackmail_phone&gt; 专属标签</span>
         </label>
+        <label class="checkbox_label" for="stbmp_set_auto_update">
+          <input id="stbmp_set_auto_update" type="checkbox" />
+          <span>定时检查项目更新（仅提示，由你自主决定是否拉取）</span>
+        </label>
+      </div>
+
+      <div class="stbmp-ext-row">
+        <label for="stbmp_set_theme_mode">界面明暗主题</label>
+        <select id="stbmp_set_theme_mode" class="text_pole">
+          <option value="auto">自动跟随酒馆主题（推荐）</option>
+          <option value="dark">深色主题</option>
+          <option value="light">浅色主题</option>
+        </select>
       </div>
 
       <div class="stbmp-ext-row">
@@ -38,14 +51,28 @@
         </select>
       </div>
 
+      <div class="stbmp-ext-row">
+        <label for="stbmp_set_update_interval">检查更新频率</label>
+        <select id="stbmp_set_update_interval" class="text_pole">
+          <option value="6">每 6 小时</option>
+          <option value="12">每 12 小时</option>
+          <option value="24">每 24 小时</option>
+          <option value="72">每 3 天</option>
+        </select>
+      </div>
+
       <div class="stbmp-ext-actions">
         <button id="stbmp_set_open_panel" class="menu_button" type="button">打开配置台</button>
         <button id="stbmp_set_reset_pos" class="menu_button" type="button">重置悬浮球位置</button>
         <button id="stbmp_set_export_wb" class="menu_button" type="button">导出配套世界书 JSON</button>
       </div>
 
-      <div class="stbmp-ext-hint">
-        提示：在世界书页面导入导出的 JSON 并勾选全局启用（或绑定到目标卡），即可使用「世界书关键词」模式，只发送极短代码即可触发完整改造与玩法描写。
+      <div class="stbmp-ext-update-box">
+        <div id="stbmp_set_update_status">当前版本：v3.1.0（通过免梯镜像自动检测更新）</div>
+        <div class="stbmp-ext-actions" style="margin-bottom:0;">
+          <button id="stbmp_set_check_update" class="menu_button" type="button">立即检查更新</button>
+          <button id="stbmp_set_pull_update" class="menu_button" type="button" style="display:none;">拉取最新更新</button>
+        </div>
       </div>
     </div>
   </div>
