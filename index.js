@@ -11,9 +11,10 @@ import {
   resolveModCode,
 } from './data.js';
 import { downloadCompanionWorldbook } from './worldbook-builder.js';
+import { ANIME_CHAR_GROUPS, ALL_ANIME_CHARS } from './anime-chars.js';
 
 const EXT_KEY = 'st-body-mod-panel';
-const LOCAL_VERSION = '3.1.5';
+const LOCAL_VERSION = '3.2.0';
 const REPO_SLUG = 'GLQQX/st-body-mod-panel';
 const REPO_BRANCH = 'main';
 const STATE_LS_KEY = 'stbmp:ui:v3';
@@ -148,116 +149,59 @@ function detectHostTheme() {
 }
 
 /* ---------- 聊天内真实角色提取（优先聊天内出现的角色，而非角色卡标题名） ---------- */
-const NOISE_WORDS = new Set([
-  '系统', '旁白', '提示', '时间', '地点', '日期', '天气', '状态', '状态栏', '当前状态',
-  '好感度', '堕落度', '服从度', '敏感度', '心情', '衣着', '服装', '备注', '说明', '总结',
-  '选项', '行动', '剧情', '场景', '内心', '心理', '想法', '补充', '人物', '角色', '属性',
-  '改造', '身体改造', '联动玩法', '改造指令', '身体改造清单', '周期', '标记', '注意',
-  '用户', '主角', '自己', '大家', '众人', '所有人', '男主', '女主', '老师', '同学',
-  'System', 'Narrator', 'OOC', 'Note', 'Status', 'Time', 'Location', 'Date',
-]);
-
-function isPlausibleCharName(raw, cardTitle, userName) {
-  const s = String(raw || '').trim();
-  if (!s || s.length < 2 || s.length > 14) return false;
-  if (NOISE_WORDS.has(s)) return false;
-  if (userName && s === userName) return false;
-  if (cardTitle && s === cardTitle && cardTitle.length >= 6) return false;
-  if (/^\d+$/.test(s)) return false;
-  if (/[#\[\]{}<>（）()【】《》:：,，。！？!?/\\|*=+\-_~`"'“”‘’]/.test(s)) return false;
-  if (/^(第|本章|当前|今日|昨日|明日|上午|下午|晚上|凌晨|此时|随后|然后|接着|突然|但是|因为|所以|如果|虽然|然而|不过|只见|这时|那个|这个)/.test(s)) return false;
-  return true;
+/* ---------- 本楼层正文扫描（严格基于动漫女角色目录 + 收藏 + 群聊成员，彻底杜绝把变量/噪点当角色） ---------- */
+function cleanFloorText(rawText) {
+  return String(rawText || '')
+    .replace(/<think>[\s\S]*?<\/think>/gi, ' ')
+    .replace(/<thought>[\s\S]*?<\/thought>/gi, ' ')
+    .replace(/<script[\s\S]*?<\/script>/gi, ' ')
+    .replace(/<style[\s\S]*?<\/style>/gi, ' ')
+    .replace(/```[\s\S]*?```/g, ' ');
 }
 
-function extractNamesFromStatData(stat) {
-  if (!stat || typeof stat !== 'object') return [];
-  const out = [];
-  const pushName = (v) => {
-    const nm = String(v == null ? '' : v).trim();
-    if (!nm || nm === '__proto__' || nm === 'constructor' || NOISE_WORDS.has(nm)) return;
-    if (!out.includes(nm)) out.push(nm);
-  };
-  const env = stat['全局环境'];
-  if (env && typeof env === 'object') {
-    const entered = env['已入局角色'] || env['在场角色'] || env['当前角色'];
-    if (Array.isArray(entered)) {
-      entered.forEach((item) => {
-        if (typeof item === 'string') pushName(item);
-        else if (item && typeof item === 'object') pushName(item.name || item.key || item['名称']);
-      });
-    } else if (typeof entered === 'string' && entered.trim()) {
-      entered.split(/[、,，;；\s]+/).forEach(pushName);
-    } else if (entered && typeof entered === 'object') {
-      Object.keys(entered).forEach((k) => { if (entered[k] !== false) pushName(k); });
+function matchCatalogInText(text, extraNames = []) {
+  if (!text) return [];
+  const hits = []; // { name, firstIdx, count }
+  const seen = new Set();
+
+  const testCandidate = (canonicalName, terms) => {
+    if (seen.has(canonicalName)) return;
+    let bestIdx = -1;
+    let totalCnt = 0;
+    for (const term of terms) {
+      if (!term) continue;
+      // 单字名/单字简称（如“惠”“琴”“星”“陈”“荧”“煌”“黍”“令”“凛”）跳过正文模糊扫描，避免误伤普通汉字
+      if (term.length < 2) continue;
+      let pos = text.indexOf(term);
+      while (pos !== -1) {
+        if (bestIdx === -1 || pos < bestIdx) bestIdx = pos;
+        totalCnt += 1;
+        pos = text.indexOf(term, pos + term.length);
+      }
     }
-  }
-  const profiles = stat['角色档案'] || stat['characters'] || stat['角色列表'] || stat['人物状态'] || stat['角色状态'];
-  if (profiles && typeof profiles === 'object' && !Array.isArray(profiles)) {
-    Object.keys(profiles).forEach(pushName);
-  }
-  return out;
-}
-
-function extractCharsFromChatMessages(chat, cardTitle, userName) {
-  if (!Array.isArray(chat) || !chat.length) return [];
-  const scores = new Map();
-  const addScore = (name, weight) => {
-    if (!isPlausibleCharName(name, cardTitle, userName)) return;
-    scores.set(name, (scores.get(name) || 0) + weight);
+    if (totalCnt > 0) {
+      seen.add(canonicalName);
+      hits.push({ name: canonicalName, firstIdx: bestIdx, count: totalCnt });
+    }
   };
 
-  // 扫描最近 40 条消息（含开场白）
-  const startIdx = Math.max(0, chat.length - 40);
-  for (let i = startIdx; i < chat.length; i++) {
-    const msg = chat[i];
-    if (!msg || msg.is_system) continue;
-    const rawText = String(msg.mes || '');
-    if (!rawText) continue;
-
-    // 去除代码块与思维链标签，保留正文和状态栏
-    const text = rawText
-      .replace(/<think>[\s\S]*?<\/think>/gi, '')
-      .replace(/<thought>[\s\S]*?<\/thought>/gi, '')
-      .replace(/```[\s\S]*?```/g, '');
-
-    // 1. 高权重：结构化角色行（如 【雪之下雪乃】、■ 加藤惠、◆ 角色名、姓名：xxx）
-    const structRe = /(?:^|\n)\s*(?:[■◆●▪▶★☆•]|#{1,4}\s*)?\s*(?:【([^【】\n]{2,10})】|([A-Za-z\u4e00-\u9fa5·]{2,10})\s*[：:]\s*[“「『"])/g;
-    let m;
-    while ((m = structRe.exec(text)) !== null) {
-      addScore(m[1] || m[2], 4);
-    }
-
-    // 2. 高权重：状态栏字段（姓名/角色/人物：XXX）
-    const kvRe = /(?:姓名|角色名?|人物|对象)\s*[：:]\s*([A-Za-z\u4e00-\u9fa5·]{2,10})/g;
-    while ((m = kvRe.exec(text)) !== null) {
-      addScore(m[1], 5);
-    }
-
-    // 3. 中权重：对话归属（XXX说/道/轻声道/笑道/问道/低声道 + 引号）
-    const speakRe = /([A-Za-z\u4e00-\u9fa5·]{2,6})(?:轻声|低声|小声|冷冷|微笑着|笑着|羞涩地|颤抖着|急忙|连忙|缓缓|淡淡)?(?:说|道|问|答|喊|叫|叹|回|开口|嘀咕|呢喃|轻唤)[道着]?[：:，,]?\s*[“「『"]/g;
-    while ((m = speakRe.exec(text)) !== null) {
-      addScore(m[1], 3);
-    }
-
-    // 4. 中权重：行首「角色名：对话」格式
-    const lineSpeakerRe = /(?:^|\n)\s*([A-Za-z\u4e00-\u9fa5·]{2,8})\s*[：:]\s*(?![\d/\\])/g;
-    while ((m = lineSpeakerRe.exec(text)) !== null) {
-      addScore(m[1], 2);
-    }
+  for (const entry of ALL_ANIME_CHARS) {
+    testCandidate(entry.name, [entry.name, ...(entry.aliases || [])]);
+  }
+  for (const nm of extraNames) {
+    const s = String(nm || '').trim();
+    if (s.length >= 2) testCandidate(s, [s]);
   }
 
-  return Array.from(scores.entries())
-    .filter(([, sc]) => sc >= 3)
-    .sort((a, b) => b[1] - a[1])
-    .slice(0, 18)
-    .map(([name]) => name);
+  // 按在本楼层出现次数优先、首次出现位置靠前排序
+  hits.sort((a, b) => (b.count - a.count) || (a.firstIdx - b.firstIdx));
+  return hits.map((h) => h.name);
 }
 
-function detectContextChars() {
+function detectContextChars(userFavorites = []) {
   const ctx = getSTContext();
   const names = [];
   const sources = [];
-  let cardFallbackName = '';
   const userName = ctx && ctx.name1 ? String(ctx.name1).trim() : '';
 
   const push = (n) => {
@@ -266,77 +210,67 @@ function detectContextChars() {
   };
 
   if (ctx) {
-    if (ctx.characterId !== undefined && ctx.characterId !== null && Array.isArray(ctx.characters)) {
-      const ch = ctx.characters[ctx.characterId];
-      if (ch && ch.name) cardFallbackName = String(ch.name).trim();
+    // 1. 扫描「本楼层（最新一条非系统消息）」正文，精准匹配动漫女角色目录 + 收藏角色
+    if (Array.isArray(ctx.chat) && ctx.chat.length) {
+      let latestMsg = null;
+      let latestIdx = -1;
+      for (let i = ctx.chat.length - 1; i >= 0; i--) {
+        const m = ctx.chat[i];
+        if (m && !m.is_system && String(m.mes || '').trim()) {
+          latestMsg = m;
+          latestIdx = i;
+          break;
+        }
+      }
+
+      if (latestMsg) {
+        const floorHits = matchCatalogInText(cleanFloorText(latestMsg.mes), userFavorites);
+        if (floorHits.length) {
+          floorHits.forEach(push);
+          sources.push(`本楼层 #${latestIdx} 匹配`);
+        } else {
+          // 本楼层未命中时，回退扫描最近 3 条楼层正文
+          const recentText = [];
+          for (let i = latestIdx; i >= Math.max(0, latestIdx - 2); i--) {
+            if (ctx.chat[i] && !ctx.chat[i].is_system) recentText.push(cleanFloorText(ctx.chat[i].mes));
+          }
+          const recentHits = matchCatalogInText(recentText.join('\n'), userFavorites);
+          if (recentHits.length) {
+            recentHits.forEach(push);
+            sources.push('近3楼正文匹配');
+          }
+        }
+      }
     }
 
-    // 1. 优先：群聊成员
+    // 2. 群聊真实成员（若存在群聊）
     if (ctx.groupId && Array.isArray(ctx.groups) && Array.isArray(ctx.characters)) {
       const grp = ctx.groups.find((g) => String(g.id) === String(ctx.groupId));
       if (grp && Array.isArray(grp.members)) {
         let added = 0;
         grp.members.forEach((avatar) => {
           const ch = ctx.characters.find((c) => c.avatar === avatar);
-          if (ch && ch.name) { push(ch.name); added += 1; }
+          if (ch && ch.name && !names.includes(ch.name)) { push(ch.name); added += 1; }
         });
         if (added) sources.push('群聊成员');
       }
     }
 
-    // 2. 优先：MVU / 变量中的已入局角色
-    let mvuAdded = 0;
-    try {
-      if (window.Mvu && typeof window.Mvu.getMvuData === 'function') {
-        const res = window.Mvu.getMvuData({ type: 'message' }) || window.Mvu.getMvuData();
-        const stat = res && (res.stat_data || (res.variables && res.variables.stat_data));
-        extractNamesFromStatData(stat).forEach((nm) => {
-          if (!names.includes(nm)) { push(nm); mvuAdded += 1; }
-        });
-      } else if (typeof window.getVariables === 'function') {
-        const vars = window.getVariables({ type: 'message' }) || window.getVariables({ type: 'chat' });
-        extractNamesFromStatData(vars && (vars.stat_data || vars)).forEach((nm) => {
-          if (!names.includes(nm)) { push(nm); mvuAdded += 1; }
-        });
-      }
-    } catch (e) {}
-    if (mvuAdded) sources.push('MVU');
-
-    // 3. 优先：聊天记录中真实出现的发言者 / 正文角色
-    if (Array.isArray(ctx.chat) && ctx.chat.length) {
-      let msgSpeakerAdded = 0;
-      for (let i = ctx.chat.length - 1; i >= Math.max(0, ctx.chat.length - 60); i--) {
-        const msg = ctx.chat[i];
-        if (!msg || msg.is_user || msg.is_system) continue;
-        const nm = String(msg.name || '').trim();
-        // 跳过与长标题角色卡名完全一致的通用卡名（如“综漫沙盒v3.6”）
-        if (nm && nm !== cardFallbackName && nm !== userName && !names.includes(nm)) {
-          push(nm);
-          msgSpeakerAdded += 1;
-        }
-      }
-      if (msgSpeakerAdded) sources.push('发言者');
-
-      const extracted = extractCharsFromChatMessages(ctx.chat, cardFallbackName, userName);
-      if (extracted.length) {
-        extracted.forEach(push);
-        sources.push('聊天正文');
-      }
-    }
-
-    // 4. 兜底：若以上都没识别到，再放入当前单人角色卡名（若是短人名也保留到末尾方便单人卡使用）
-    if (cardFallbackName) {
-      const looksLikeCardTitle = /沙盒|综漫|世界|模拟器|合集|RPG|系统|版|v\d|融合|都市圈|学院|校园/i.test(cardFallbackName) || cardFallbackName.length > 8;
-      if (!names.length || !looksLikeCardTitle) {
-        push(cardFallbackName);
-        if (!sources.length) sources.push('角色卡');
+    // 3. 若本楼层未匹配到目录角色，且当前单人角色卡名本身就是纯人名（非长标题/沙盒名），则兜底加入
+    if (!names.length && ctx.characterId !== undefined && ctx.characterId !== null && Array.isArray(ctx.characters)) {
+      const ch = ctx.characters[ctx.characterId];
+      const cardName = ch && ch.name ? String(ch.name).trim() : '';
+      const looksLikeCardTitle = /沙盒|综漫|世界|模拟器|合集|RPG|系统|版|v\d|融合|都市圈|学院|校园|卡/i.test(cardName) || cardName.length > 8;
+      if (cardName && !looksLikeCardTitle) {
+        push(cardName);
+        sources.push('单人角色卡');
       }
     }
   }
 
   return {
     names,
-    status: names.length ? `已识别 ${names.length} 位（${sources.join(' / ') || '当前会话'}）` : '未识别到角色，请手动输入',
+    status: names.length ? `匹配 ${names.length} 位（${sources.join(' / ')}）` : '本楼层未命中目录角色，可从下方目录自选',
   };
 }
 
@@ -535,6 +469,8 @@ function initExtension() {
     activeTab: 'chars',
     activePartKey: BODY_MODS[0].key,
     activeActGroup: 0,
+    activeCatalogSeries: '全部',
+    catalogSearch: '',
     modSearch: '',
     modOnlySelected: false,
     actSearch: '',
@@ -716,12 +652,19 @@ function initExtension() {
         '</div>',
 
         '<div class="stbmp-card">',
-          '<div class="stbmp-card-head"><span>当前聊天内识别到的角色（点击即选）</span><span class="stbmp-sub" data-role="detectedCnt">0 位</span></div>',
+          '<div class="stbmp-card-head"><span>本楼层正文匹配到的角色（点击即选）</span><span class="stbmp-sub" data-role="detectedCnt">0 位</span></div>',
           '<div class="stbmp-row" data-role="detectedChips"></div>',
         '</div>',
 
+        '<div class="stbmp-card">',
+          '<div class="stbmp-card-head"><span>动漫女角色目录（搜索 / 分类自选）</span><span class="stbmp-sub" data-role="catalogCnt"></span></div>',
+          '<input type="search" class="stbmp-input" data-role="catalogSearch" placeholder="🔍 搜索动漫角色或作品名（如 雷电将军 / 雏田 / 约尔 / 春物）…">',
+          '<div class="stbmp-pill-bar" data-role="catalogSeriesBar"></div>',
+          '<div class="stbmp-row" data-role="catalogChips" style="max-height:176px;overflow-y:auto;padding:2px 0;"></div>',
+        '</div>',
+
         '<div class="stbmp-card" data-role="favCard">',
-          '<div class="stbmp-card-head"><span>我的常用角色收藏</span><span class="stbmp-sub" data-role="favCnt">0 位</span></div>',
+          '<div class="stbmp-card-head"><span>我的常用角色收藏（同时参与本楼层匹配）</span><span class="stbmp-sub" data-role="favCnt">0 位</span></div>',
           '<div class="stbmp-row" data-role="favChips"></div>',
         '</div>',
 
@@ -735,7 +678,6 @@ function initExtension() {
           '<div class="stbmp-card-head"><span>内置 24 位预设角色</span><span class="stbmp-sub">扩展设置中可关闭</span></div>',
           '<div class="stbmp-row" data-role="legacyChips"></div>',
         '</div>',
-      '</div>',
 
       // === Tab 2: 身体改造 ===
       '<div class="stbmp-page" data-page="mods">',
@@ -870,12 +812,17 @@ function initExtension() {
   const refreshCharBtn = q('refreshCharBtn');
   const detectedCntEl = q('detectedCnt');
   const detectedChipsEl = q('detectedChips');
+  const catalogCntEl = q('catalogCnt');
+  const catalogSearchEl = q('catalogSearch');
+  const catalogSeriesBarEl = q('catalogSeriesBar');
+  const catalogChipsEl = q('catalogChips');
   const favCntEl = q('favCnt');
   const favChipsEl = q('favChips');
   const cycleTargetEl = q('cycleTarget');
   const cycleChipsEl = q('cycleChips');
   const cycleCustomEl = q('cycleCustom');
   const legacyCard = q('legacyCard');
+  const legacyChipsEl = q('legacyChips');
   const legacyChipsEl = q('legacyChips');
 
   // Tab 2 refs
@@ -1337,7 +1284,7 @@ function initExtension() {
 
     detectedCntEl.textContent = `${detectedChars.length} 位`;
     if (!detectedChars.length) {
-      detectedChipsEl.innerHTML = '<span class="stbmp-sub">当前聊天未提取到具体角色名，可在上方手动输入添加（有对话后再点「刷新」会自动识别）。</span>';
+      detectedChipsEl.innerHTML = '<span class="stbmp-sub">本楼层正文未命中目录角色，可在下方「动漫女角色目录」点选，或手动输入后点「★收藏」加入自动匹配。</span>';
     } else {
       detectedChipsEl.innerHTML = detectedChars.map((nm) => {
         const on = draft.selectedChars.includes(nm);
@@ -1345,6 +1292,32 @@ function initExtension() {
       }).join('');
     }
 
+    // 渲染动漫女角色目录（按系列胶囊 + 搜索）
+    const seriesList = ['全部', ...ANIME_CHAR_GROUPS.map((g) => g.series)];
+    catalogSeriesBarEl.innerHTML = seriesList.map((s) => {
+      const isOn = !uiState.catalogSearch.trim() && uiState.activeCatalogSeries === s;
+      return `<button type="button" class="stbmp-pill ${isOn ? 'active' : ''}" data-catseries="${esc(s)}">${esc(s)}</button>`;
+    }).join('');
+
+    const ckw = uiState.catalogSearch.trim().toLowerCase();
+    const catalogList = ALL_ANIME_CHARS.filter((item) => {
+      if (ckw) {
+        return item.name.toLowerCase().includes(ckw)
+          || item.series.toLowerCase().includes(ckw)
+          || item.aliases.some((a) => a.toLowerCase().includes(ckw));
+      }
+      if (uiState.activeCatalogSeries === '全部') return true;
+      return item.series === uiState.activeCatalogSeries;
+    });
+    catalogCntEl.textContent = `${catalogList.length} / ${ALL_ANIME_CHARS.length} 位`;
+    if (!catalogList.length) {
+      catalogChipsEl.innerHTML = '<span class="stbmp-sub">未找到匹配的动漫角色，可在上方手动输入添加。</span>';
+    } else {
+      catalogChipsEl.innerHTML = catalogList.map((item) => {
+        const on = draft.selectedChars.includes(item.name);
+        return `<button type="button" class="stbmp-chip small ${on ? 'active' : ''}" data-pickchar="${esc(item.name)}" title="${esc(item.series)}">${esc(item.name)}${on ? ' ✓' : ''}</button>`;
+      }).join('');
+    }
     favCntEl.textContent = `${favorites.length} 位`;
     if (!favorites.length) {
       favChipsEl.innerHTML = '<span class="stbmp-sub">输入角色名后点「★收藏」，跨角色卡快速复用。</span>';
@@ -1697,18 +1670,20 @@ function initExtension() {
     }
   }
 
-  function showUpdateNotice(remoteVer) {
-    ball.classList.add('stbmp-has-update');
-    if (headUpdBtn) {
-      headUpdBtn.textContent = '⬆️';
-      headUpdBtn.title = `发现新版本 v${remoteVer}，点击直接更新`;
-      headUpdBtn.style.borderColor = '#ff5c93';
-      headUpdBtn.style.color = '#ff5c93';
+  function syncWithChatContext() {
+    const res = detectContextChars(favorites);
+    detectedChars = res.names;
+    detectStatus = res.status;
+    loadDraftForCurrentSlot();
+
+    if (settings.autoAddCurrentChar && !draft.selectedChars.length && detectedChars.length) {
+      draft.selectedChars.push(detectedChars[0]);
+      draft.activeChar = detectedChars[0];
+      ensureCharData(detectedChars[0]);
+      saveDraft();
     }
-    updateText.textContent = `发现新版本 v${remoteVer}（当前 v${LOCAL_VERSION}）`;
-    updateBanner.classList.add('show');
-    updateSettingsUpdateBox(`发现新版本 v${remoteVer}（当前 v${LOCAL_VERSION}），可自主点击下方按钮拉取更新。`, true);
-    if (!panel.hidden) fitPanel();
+    renderAll();
+  }
   }
   async function handleUserPullUpdate() {
     if (!window.confirm(`确认拉取最新扩展代码${remoteUpdateInfo ? `（v${remoteUpdateInfo.version}）` : ''}？\n拉取成功后建议刷新酒馆页面生效。`)) {
@@ -1813,11 +1788,23 @@ function initExtension() {
     }
   });
   refreshCharBtn.addEventListener('click', () => {
-    const res = detectContextChars();
+    const res = detectContextChars(favorites);
     detectedChars = res.names;
     detectStatus = res.status;
     renderCharsPage();
     tip(res.status, res.names.length > 0);
+  });
+  catalogSearchEl.addEventListener('input', () => {
+    uiState.catalogSearch = catalogSearchEl.value;
+    renderCharsPage();
+  });
+  catalogSeriesBarEl.addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-catseries]');
+    if (!btn) return;
+    uiState.activeCatalogSeries = btn.dataset.catseries;
+    uiState.catalogSearch = '';
+    catalogSearchEl.value = '';
+    renderCharsPage();
   });
 
   const handleCharTabClick = (e) => {
@@ -1848,9 +1835,9 @@ function initExtension() {
     tip(`已选中 ${btn.dataset.pickchar}`, true);
   };
   detectedChipsEl.addEventListener('click', handlePickChar);
+  catalogChipsEl.addEventListener('click', handlePickChar);
   favChipsEl.addEventListener('click', handlePickChar);
   legacyChipsEl.addEventListener('click', handlePickChar);
-
   cycleChipsEl.addEventListener('click', (e) => {
     const btn = e.target.closest('[data-cycle]');
     if (!btn || !draft.activeChar) return;
@@ -2212,13 +2199,12 @@ function initExtension() {
           bindChk('stbmp_set_legacy_phone_tag', 'legacyPhoneTag', () => refreshOutput());
           bindChk('stbmp_set_auto_update', 'autoCheckUpdate', () => scheduleUpdateTimer());
 
-          const modeEl = document.getElementById('stbmp_set_output_mode');
-          if (modeEl) {
-            modeEl.value = settings.outputMode || 'wb';
-            modeEl.addEventListener('change', () => {
-              settings.outputMode = modeEl.value;
-              draft.outputMode = modeEl.value;
-              saveSettings();
+  const onMsgEvent = () => {
+    const res = detectContextChars(favorites);
+    detectedChars = res.names;
+    detectStatus = res.status;
+    renderCharsPage();
+  };
               saveDraft();
               renderAll();
             });
