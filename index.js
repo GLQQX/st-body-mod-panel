@@ -14,7 +14,7 @@ import { downloadCompanionWorldbook } from './worldbook-builder.js';
 import { ANIME_CHAR_GROUPS, ALL_ANIME_CHARS } from './anime-chars.js';
 
 const EXT_KEY = 'st-body-mod-panel';
-const LOCAL_VERSION = '3.2.3';
+const LOCAL_VERSION = '3.3.0';
 const REPO_SLUG = 'GLQQX/st-body-mod-panel';
 const REPO_BRANCH = 'main';
 const STATE_LS_KEY = 'stbmp:ui:v3';
@@ -38,6 +38,7 @@ const DEFAULT_SETTINGS = {
   showLegacyChars: false,
   legacyPhoneTag: false,
   outputMode: 'wb', // 'wb' | 'compact' | 'ooc' | 'full'
+  prettyFold: true, // 发送提示词使用二级折叠美化卡片
   themeMode: 'auto', // 'auto' | 'dark' | 'light'
   autoCheckUpdate: true,
   updateIntervalHours: 12,
@@ -761,6 +762,7 @@ function initExtension() {
             '<option value="ooc">OOC 完整指令模式（通用任意角色卡）</option>',
             '<option value="full">原版完整清单模式（完整描述文本）</option>',
           '</select>',
+          '<label class="stbmp-chk"><input type="checkbox" data-role="prettyFoldChk" checked> 启用二级折叠美化（聊天中默认收起，点开后每人独立可展开）</label>',
           '<div class="stbmp-row">',
             '<button type="button" class="stbmp-chip small" data-role="exportWbBtn">📥 导出配套世界书 JSON</button>',
             '<button type="button" class="stbmp-chip small" data-role="fillInputBtn">✏️ 填入输入框(不发送)</button>',
@@ -770,8 +772,13 @@ function initExtension() {
           '<div class="stbmp-note" data-role="outModeHint"></div>',
         '</div>',
 
+        '<div class="stbmp-card" data-role="prettyPreviewCard" style="display:none;">',
+          '<div class="stbmp-card-head"><span>聊天内美化预览（可点开测试二级折叠）</span></div>',
+          '<div data-role="prettyPreviewBox"></div>',
+        '</div>',
+
         '<div class="stbmp-card">',
-          '<div class="stbmp-card-head"><span>清单预览（可直接编辑）</span><button type="button" class="stbmp-chip small" data-role="outRefreshBtn">重新生成</button></div>',
+          '<div class="stbmp-card-head"><span>发送源码预览（可直接编辑）</span><button type="button" class="stbmp-chip small" data-role="outRefreshBtn">重新生成</button></div>',
           '<textarea class="stbmp-ta stbmp-ta-out" data-role="outputTa" placeholder="在「角色 / 改造 / 玩法」页勾选后自动生成清单…"></textarea>',
         '</div>',
       '</div>',
@@ -863,14 +870,16 @@ function initExtension() {
   // Tab 4 refs
   const outLenInfoEl = q('outLenInfo');
   const outModeSel = q('outModeSel');
+  const prettyFoldChk = q('prettyFoldChk');
   const outModeHintEl = q('outModeHint');
+  const prettyPreviewCard = q('prettyPreviewCard');
+  const prettyPreviewBox = q('prettyPreviewBox');
   const exportWbBtn = q('exportWbBtn');
   const fillInputBtn = q('fillInputBtn');
   const writeAnBtn = q('writeAnBtn');
   const checkUpdBtn = q('checkUpdBtn');
   const outRefreshBtn = q('outRefreshBtn');
   const outputTa = q('outputTa');
-
   document.body.appendChild(ball);
   document.body.appendChild(panel);
 
@@ -1098,15 +1107,18 @@ function initExtension() {
     });
   }
 
-  /* ---------- 输出生成 ---------- */
-  function buildOutputText() {
+  /* ---------- 输出生成（支持普通文本 & 二级折叠美化卡片） ---------- */
+  function collectOutputSections() {
     const mode = draft.outputMode || settings.outputMode || 'wb';
-    const blocks = [];
+    const charSections = [];
 
     draft.selectedChars.forEach((name) => {
       const { parts, gCustom } = collectCharMods(name);
       if (!parts.length && !gCustom) return;
       const cyc = getEffectiveCycle(name);
+      const itemCount = countCharMods(name);
+      let bodyText = '';
+      let plainBlock = '';
 
       if (mode === 'wb') {
         const codes = [];
@@ -1123,9 +1135,8 @@ function initExtension() {
           if (p.custom) customNotes.push(`${p.key}:${p.custom}`);
         });
         if (gCustom) customNotes.push(gCustom);
-        let line = `■ ${name}（周期:${cyc}｜标记:${draft.modTag}）：${codes.join(' ')}`;
-        if (customNotes.length) line += `\n  补充：${customNotes.join('；')}`;
-        blocks.push(line);
+        bodyText = `周期:${cyc}｜标记:${draft.modTag}\n${codes.join(' ')}${customNotes.length ? `\n补充：${customNotes.join('；')}` : ''}`;
+        plainBlock = `■ ${name}（周期:${cyc}｜标记:${draft.modTag}）：${codes.join(' ')}${customNotes.length ? `\n  补充：${customNotes.join('；')}` : ''}`;
       } else if (mode === 'compact') {
         const segs = [];
         parts.forEach((p) => {
@@ -1137,30 +1148,37 @@ function initExtension() {
           if (items.length) segs.push(`${p.key}:${items.join('、')}`);
         });
         if (gCustom) segs.push(`补充:${gCustom}`);
-        blocks.push(`■ ${name}（${cyc}）：${segs.join('｜')}`);
+        bodyText = segs.join('\n');
+        plainBlock = `■ ${name}（${cyc}）：${segs.join('｜')}`;
       } else {
-        const lines = [`■ ${name}（周期：${cyc}）`];
+        const lines = [];
         parts.forEach((p) => {
           const merged = p.custom ? p.picked.concat([`${p.custom}[自填]`]) : p.picked;
           lines.push(`- ${p.key}：${merged.join('、')}`);
         });
         if (gCustom) lines.push(`- 补充：${gCustom}`);
-        blocks.push(lines.join('\n'));
+        bodyText = lines.join('\n');
+        plainBlock = `■ ${name}（周期：${cyc}）\n${bodyText}`;
       }
+
+      charSections.push({ name, cyc, itemCount, bodyText, plainBlock });
     });
 
     const actCustom = draft.actCustom.trim();
     const activeSwitches = EXTRA_SWITCHES.filter((sw) => !!draft[sw.id]);
+    let actSection = null;
     if (draft.selectedActs.length || actCustom || activeSwitches.length) {
+      const actCount = draft.selectedActs.length + (actCustom ? 1 : 0);
+      let bodyText = '';
+      let plainBlock = '';
       if (mode === 'wb') {
         const codes = draft.selectedActs.map((full) => {
           const rec = ACT_BY_FULL.get(full);
           return rec ? `#${rec.code}` : full;
         });
         activeSwitches.forEach((sw) => codes.push(`#${sw.code}`));
-        let line = `■ 联动玩法：${codes.join(' ')}`;
-        if (actCustom) line += `\n  手写：${actCustom}`;
-        blocks.push(line);
+        bodyText = `${codes.join(' ')}${actCustom ? `\n手写：${actCustom}` : ''}`.trim();
+        plainBlock = `■ 联动玩法：${codes.join(' ')}${actCustom ? `\n  手写：${actCustom}` : ''}`;
       } else if (mode === 'compact') {
         const shorts = draft.selectedActs.map((full) => {
           const rec = ACT_BY_FULL.get(full);
@@ -1171,24 +1189,53 @@ function initExtension() {
         if (shorts.length) parts.push(shorts.join('、'));
         if (swLabels.length) parts.push(`附加:${swLabels.join('、')}`);
         if (actCustom) parts.push(`手写:${actCustom}`);
-        blocks.push(`■ 联动玩法：${parts.join('｜')}`);
+        bodyText = parts.join('\n');
+        plainBlock = `■ 联动玩法：${parts.join('｜')}`;
       } else {
         const lines = [];
-        if (draft.selectedActs.length) {
-          lines.push(`■ 联动玩法（已选 ${draft.selectedActs.length} 项）：${draft.selectedActs.join('、')}`);
-        } else {
-          lines.push('■ 联动玩法');
-        }
+        if (draft.selectedActs.length) lines.push(`玩法（${draft.selectedActs.length}项）：${draft.selectedActs.join('、')}`);
         if (activeSwitches.length) {
           const extras = activeSwitches.map((sw) => (sw.id === 'swPhone' && settings.legacyPhoneTag ? sw.legacyTag : sw.desc));
-          lines.push(`- 附加要求：${extras.join('；')}`);
+          lines.push(`附加要求：${extras.join('；')}`);
         }
-        if (actCustom) lines.push(`- 手写玩法：${actCustom}`);
-        blocks.push(lines.join('\n'));
+        if (actCustom) lines.push(`手写玩法：${actCustom}`);
+        bodyText = lines.join('\n');
+        plainBlock = `■ 联动玩法\n${lines.map((l) => `- ${l}`).join('\n')}`;
       }
+      actSection = { actCount, bodyText, plainBlock };
     }
 
-    if (!blocks.length) return '';
+    return { mode, charSections, actSection };
+  }
+
+  function buildOutputText() {
+    const { mode, charSections, actSection } = collectOutputSections();
+    if (!charSections.length && !actSection) return '';
+
+    const usePrettyFold = settings.prettyFold !== false;
+    if (usePrettyFold) {
+      const totalMods = charSections.reduce((a, c) => a + c.itemCount, 0);
+      const summaryParts = [];
+      if (charSections.length) summaryParts.push(`${charSections.length}人/${totalMods}项改造`);
+      if (actSection) summaryParts.push(`${actSection.actCount}项玩法`);
+      const headerTag = mode === 'wb' ? '【改造指令】' : '【身体改造清单】';
+
+      const innerCards = charSections.map((c) =>
+        `<details class="stbmp-msg-sub"><summary>👤 ${esc(c.name)} · ${esc(c.cyc)} · ${c.itemCount}项</summary><div class="stbmp-msg-sub-body">${esc(c.bodyText)}</div></details>`
+      );
+      if (actSection) {
+        innerCards.push(
+          `<details class="stbmp-msg-sub stbmp-msg-acts"><summary>🎭 联动玩法 · ${actSection.actCount}项</summary><div class="stbmp-msg-sub-body">${esc(actSection.bodyText)}</div></details>`
+        );
+      }
+      const oocPrefix = mode === 'ooc'
+        ? '<div class="stbmp-msg-sub-body">OOC指令：请在接下来的剧情中自然落实以下人物身体改造与玩法设定。</div>'
+        : '';
+      return `<details class="stbmp-msg-root"><summary>🧬 ${headerTag} ${summaryParts.join(' · ')}</summary><div class="stbmp-msg-body">${oocPrefix}${innerCards.join('')}</div></details>`;
+    }
+
+    const blocks = charSections.map((c) => c.plainBlock);
+    if (actSection) blocks.push(actSection.plainBlock);
     if (mode === 'wb') return `【改造指令】\n${blocks.join('\n')}`;
     if (mode === 'ooc') {
       return `[OOC: 请在接下来的剧情中严格按以下人物身体改造与玩法设定自然展开描写，保持角色原有性格与沉浸感：\n${blocks.join('\n')}\n]`;
@@ -1197,12 +1244,21 @@ function initExtension() {
   }
 
   function refreshOutput() {
+    prettyFoldChk.checked = settings.prettyFold !== false;
     const txt = buildOutputText();
     outputTa.value = txt;
     const len = txt.length;
     outLenInfoEl.textContent = `${len} 字`;
     const tabOutCnt = tabsEl.querySelector('[data-tabcnt="output"]');
     if (tabOutCnt) tabOutCnt.textContent = len ? `${len}字` : '0';
+
+    if (settings.prettyFold !== false && txt) {
+      prettyPreviewCard.style.display = 'flex';
+      prettyPreviewBox.innerHTML = txt;
+    } else {
+      prettyPreviewCard.style.display = 'none';
+      prettyPreviewBox.innerHTML = '';
+    }
 
     const mode = draft.outputMode || 'wb';
     const hints = {
@@ -2096,6 +2152,11 @@ function initExtension() {
 
   // Tab 4 & Footer events
   outModeSel.addEventListener('change', () => { draft.outputMode = outModeSel.value; saveDraft(); refreshOutput(); });
+  prettyFoldChk.addEventListener('change', () => {
+    settings.prettyFold = prettyFoldChk.checked;
+    saveSettings();
+    refreshOutput();
+  });
   outRefreshBtn.addEventListener('click', () => { refreshOutput(); tip('已重新生成清单', true); });
   exportWbBtn.addEventListener('click', () => {
     const cnt = downloadCompanionWorldbook();
