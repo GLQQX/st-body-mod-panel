@@ -14,7 +14,7 @@ import { downloadCompanionWorldbook } from './worldbook-builder.js';
 import { ANIME_CHAR_GROUPS, ALL_ANIME_CHARS } from './anime-chars.js';
 
 const EXT_KEY = 'st-body-mod-panel';
-const LOCAL_VERSION = '3.2.2';
+const LOCAL_VERSION = '3.2.3';
 const REPO_SLUG = 'GLQQX/st-body-mod-panel';
 const REPO_BRANCH = 'main';
 const STATE_LS_KEY = 'stbmp:ui:v3';
@@ -678,6 +678,7 @@ function initExtension() {
           '<div class="stbmp-card-head"><span>内置 24 位预设角色</span><span class="stbmp-sub">扩展设置中可关闭</span></div>',
           '<div class="stbmp-row" data-role="legacyChips"></div>',
         '</div>',
+      '</div>',
 
       // === Tab 2: 身体改造 ===
       '<div class="stbmp-page" data-page="mods">',
