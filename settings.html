@@ -1,0 +1,52 @@
+<div class="stbmp-ext-settings">
+  <div class="inline-drawer">
+    <div class="inline-drawer-toggle inline-drawer-header">
+      <b>🧬 人物改造与玩法配置台</b>
+      <div class="inline-drawer-icon fa-solid fa-circle-chevron-down down"></div>
+    </div>
+    <div class="inline-drawer-content">
+      <div class="stbmp-ext-group">
+        <label class="checkbox_label" for="stbmp_set_show_ball">
+          <input id="stbmp_set_show_ball" type="checkbox" />
+          <span>显示主界面悬浮球（也可随时从输入框旁魔棒菜单打开）</span>
+        </label>
+        <label class="checkbox_label" for="stbmp_set_auto_add_char">
+          <input id="stbmp_set_auto_add_char" type="checkbox" />
+          <span>切换角色卡/聊天时，若当前清单为空则自动添加当前角色</span>
+        </label>
+        <label class="checkbox_label" for="stbmp_set_isolate_chat">
+          <input id="stbmp_set_isolate_chat" type="checkbox" />
+          <span>按聊天独立保存草稿（不同角色卡/聊天互不串档）</span>
+        </label>
+        <label class="checkbox_label" for="stbmp_set_legacy_chars">
+          <input id="stbmp_set_legacy_chars" type="checkbox" />
+          <span>在角色页显示原版 24 位内置综漫预设角色</span>
+        </label>
+        <label class="checkbox_label" for="stbmp_set_legacy_phone_tag">
+          <input id="stbmp_set_legacy_phone_tag" type="checkbox" />
+          <span>自拍汇报开关附带 &lt;blackmail_phone&gt; 专属标签（兼容特定手机卡）</span>
+        </label>
+      </div>
+
+      <div class="stbmp-ext-row">
+        <label for="stbmp_set_output_mode">默认输出模式</label>
+        <select id="stbmp_set_output_mode" class="text_pole">
+          <option value="wb">世界书关键词（极短代码，推荐配世界书）</option>
+          <option value="compact">精简短名（无需世界书，长度减半）</option>
+          <option value="ooc">OOC 完整指令（直发普通卡）</option>
+          <option value="full">原版完整清单（全部详细描写）</option>
+        </select>
+      </div>
+
+      <div class="stbmp-ext-actions">
+        <button id="stbmp_set_open_panel" class="menu_button" type="button">打开配置台</button>
+        <button id="stbmp_set_reset_pos" class="menu_button" type="button">重置悬浮球位置</button>
+        <button id="stbmp_set_export_wb" class="menu_button" type="button">导出配套世界书 JSON</button>
+      </div>
+
+      <div class="stbmp-ext-hint">
+        提示：在世界书页面导入导出的 JSON 并勾选全局启用（或绑定到目标卡），即可使用「世界书关键词」模式，只发送极短代码即可触发完整改造与玩法描写。
+      </div>
+    </div>
+  </div>
+</div>
