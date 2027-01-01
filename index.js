@@ -14,7 +14,7 @@ import { downloadCompanionWorldbook } from './worldbook-builder.js';
 import { ANIME_CHAR_GROUPS, ALL_ANIME_CHARS } from './anime-chars.js';
 
 const EXT_KEY = 'st-body-mod-panel';
-const LOCAL_VERSION = '3.2.1';
+const LOCAL_VERSION = '3.2.2';
 const REPO_SLUG = 'GLQQX/st-body-mod-panel';
 const REPO_BRANCH = 'main';
 const STATE_LS_KEY = 'stbmp:ui:v3';
@@ -1669,20 +1669,18 @@ function initExtension() {
     }
   }
 
-  function syncWithChatContext() {
-    const res = detectContextChars(favorites);
-    detectedChars = res.names;
-    detectStatus = res.status;
-    loadDraftForCurrentSlot();
-
-    if (settings.autoAddCurrentChar && !draft.selectedChars.length && detectedChars.length) {
-      draft.selectedChars.push(detectedChars[0]);
-      draft.activeChar = detectedChars[0];
-      ensureCharData(detectedChars[0]);
-      saveDraft();
+  function showUpdateNotice(remoteVer) {
+    ball.classList.add('stbmp-has-update');
+    if (headUpdBtn) {
+      headUpdBtn.textContent = '⬆️';
+      headUpdBtn.title = `发现新版本 v${remoteVer}，点击直接更新`;
+      headUpdBtn.style.borderColor = '#ff5c93';
+      headUpdBtn.style.color = '#ff5c93';
     }
-    renderAll();
-  }
+    updateText.textContent = `发现新版本 v${remoteVer}（当前 v${LOCAL_VERSION}）`;
+    updateBanner.classList.add('show');
+    updateSettingsUpdateBox(`发现新版本 v${remoteVer}（当前 v${LOCAL_VERSION}），可自主点击下方按钮拉取更新。`, true);
+    if (!panel.hidden) fitPanel();
   }
   async function handleUserPullUpdate() {
     if (!window.confirm(`确认拉取最新扩展代码${remoteUpdateInfo ? `（v${remoteUpdateInfo.version}）` : ''}？\n拉取成功后建议刷新酒馆页面生效。`)) {
