@@ -13,7 +13,7 @@ import {
 import { downloadCompanionWorldbook } from './worldbook-builder.js';
 
 const EXT_KEY = 'st-body-mod-panel';
-const LOCAL_VERSION = '3.1.2';
+const LOCAL_VERSION = '3.1.3';
 const REPO_SLUG = 'GLQQX/st-body-mod-panel';
 const REPO_BRANCH = 'main';
 const STATE_LS_KEY = 'stbmp:ui:v3';
@@ -385,39 +385,66 @@ function detectExtensionInstallFolder() {
   return EXT_KEY;
 }
 
+const MIRROR_CLONE_URLS = [
+  `https://ghfast.top/https://github.com/${REPO_SLUG}.git`,
+  `https://gh-proxy.com/https://github.com/${REPO_SLUG}.git`,
+  `https://github.com/${REPO_SLUG}`,
+];
+
 async function pullExtensionUpdate() {
   const ctx = getSTContext();
-  const extName = detectExtensionInstallFolder();
+  const folder = detectExtensionInstallFolder();
   const headers = (ctx && typeof ctx.getRequestHeaders === 'function')
     ? ctx.getRequestHeaders()
     : { 'Content-Type': 'application/json' };
 
-  // 优先调用 SillyTavern 原生扩展更新接口（仅在用户主动点击后触发）
-  try {
-    const resp = await fetch('/api/extensions/update', {
-      method: 'POST',
-      headers,
-      body: JSON.stringify({ extensionName: extName, global: false }),
-    });
-    if (resp.ok) {
-      const data = await resp.json().catch(() => ({}));
-      return { ok: true, data };
-    }
-    // 若为全局安装尝试 global: true
-    const resp2 = await fetch('/api/extensions/update', {
-      method: 'POST',
-      headers,
-      body: JSON.stringify({ extensionName: extName, global: true }),
-    });
-    if (resp2.ok) {
-      const data = await resp2.json().catch(() => ({}));
-      return { ok: true, data };
-    }
-    const errText = await resp2.text().catch(() => '');
-    return { ok: false, error: errText || `HTTP ${resp2.status}` };
-  } catch (e) {
-    return { ok: false, error: e.message || String(e) };
+  // 1. 先尝试 SillyTavern 原生 /api/extensions/update（兼容 third-party/ 目录前缀与 global 开关）
+  const nameCandidates = folder.startsWith('third-party/')
+    ? [folder, folder.replace(/^third-party\//, '')]
+    : [`third-party/${folder}`, folder];
+  const attempts = [];
+  for (const name of nameCandidates) {
+    attempts.push({ extensionName: name, global: false });
+    attempts.push({ extensionName: name, global: true });
   }
+
+  let lastErr = '';
+  for (const payload of attempts) {
+    try {
+      const resp = await fetch('/api/extensions/update', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(payload),
+      });
+      if (resp.ok) {
+        const data = await resp.json().catch(() => ({}));
+        return { ok: true, mode: 'update', data };
+      }
+      const t = await resp.text().catch(() => '');
+      if (t) lastErr = t;
+    } catch (e) {
+      lastErr = e.message || String(e);
+    }
+  }
+
+  // 2. 若原仓库远程连不上或非 git 安装，自动尝试免梯镜像 /api/extensions/install 覆盖更新
+  for (const url of MIRROR_CLONE_URLS) {
+    for (const globalFlag of [false, true]) {
+      try {
+        const resp = await fetch('/api/extensions/install', {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({ url, global: globalFlag }),
+        });
+        if (resp.ok) {
+          const data = await resp.json().catch(() => ({}));
+          return { ok: true, mode: 'mirror-install', url, data };
+        }
+      } catch (e) {}
+    }
+  }
+
+  return { ok: false, error: lastErr || '更新接口返回失败' };
 }
 
 function createEmptyCharData() {
@@ -612,6 +639,7 @@ function initExtension() {
     '<div class="stbmp-head">',
       `<span class="stbmp-title">🧬 改造配置台 <small style="opacity:.72;font-weight:400;">v${LOCAL_VERSION}</small></span>`,
       '<span class="stbmp-badge" data-role="headBadge">0人</span>',
+      '<button type="button" class="stbmp-icon-btn" data-role="headUpdBtn" title="检查并拉取扩展更新">🔄</button>',
       '<button type="button" class="stbmp-icon-btn" data-role="themeBtn" title="切换明暗主题（自动/深色/浅色）">🌓</button>',
       '<button type="button" class="stbmp-icon-btn" data-role="collapseBtn" title="折叠正文">—</button>',
       '<button type="button" class="stbmp-icon-btn" data-role="closeBtn" title="关闭">✕</button>',
@@ -779,6 +807,7 @@ function initExtension() {
   const head = panel.querySelector('.stbmp-head');
   const bodyEl = q('body');
   const headBadge = q('headBadge');
+  const headUpdBtn = q('headUpdBtn');
   const themeBtn = q('themeBtn');
   const collapseBtn = q('collapseBtn');
   const closeBtn = q('closeBtn');
@@ -1603,7 +1632,9 @@ function initExtension() {
     if (compareSemver(remoteVer, LOCAL_VERSION) > 0) {
       remoteUpdateInfo = { version: remoteVer, source: res.source };
       showUpdateNotice(remoteVer);
-      if (manual) tip(`发现新版本 v${remoteVer}，可点横幅拉取`, true);
+      if (manual) {
+        tip(`发现新版本 v${remoteVer}，可直接点上方「拉取更新」`, true);
+      }
     } else {
       remoteUpdateInfo = null;
       ball.classList.remove('stbmp-has-update');
@@ -1615,12 +1646,17 @@ function initExtension() {
 
   function showUpdateNotice(remoteVer) {
     ball.classList.add('stbmp-has-update');
+    if (headUpdBtn) {
+      headUpdBtn.textContent = '⬆️';
+      headUpdBtn.title = `发现新版本 v${remoteVer}，点击直接更新`;
+      headUpdBtn.style.borderColor = '#ff5c93';
+      headUpdBtn.style.color = '#ff5c93';
+    }
     updateText.textContent = `发现新版本 v${remoteVer}（当前 v${LOCAL_VERSION}）`;
     updateBanner.classList.add('show');
     updateSettingsUpdateBox(`发现新版本 v${remoteVer}（当前 v${LOCAL_VERSION}），可自主点击下方按钮拉取更新。`, true);
     if (!panel.hidden) fitPanel();
   }
-
   async function handleUserPullUpdate() {
     if (!window.confirm(`确认拉取最新扩展代码${remoteUpdateInfo ? `（v${remoteUpdateInfo.version}）` : ''}？\n拉取成功后建议刷新酒馆页面生效。`)) {
       return;
@@ -1670,6 +1706,13 @@ function initExtension() {
   bindDrag(ball, ball, { onTap: () => setOpen(!uiState.open) });
   bindDrag(head, panel, { ignore: 'button' });
 
+  headUpdBtn.addEventListener('click', () => {
+    if (remoteUpdateInfo) {
+      handleUserPullUpdate();
+    } else {
+      runUpdateCheck(true);
+    }
+  });
   themeBtn.addEventListener('click', () => {
     const order = ['auto', 'dark', 'light'];
     const cur = settings.themeMode || 'auto';
