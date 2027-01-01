@@ -14,7 +14,7 @@ import { downloadCompanionWorldbook } from './worldbook-builder.js';
 import { ANIME_CHAR_GROUPS, ALL_ANIME_CHARS } from './anime-chars.js';
 
 const EXT_KEY = 'st-body-mod-panel';
-const LOCAL_VERSION = '3.2.0';
+const LOCAL_VERSION = '3.2.1';
 const REPO_SLUG = 'GLQQX/st-body-mod-panel';
 const REPO_BRANCH = 'main';
 const STATE_LS_KEY = 'stbmp:ui:v3';
@@ -822,7 +822,6 @@ function initExtension() {
   const cycleChipsEl = q('cycleChips');
   const cycleCustomEl = q('cycleCustom');
   const legacyCard = q('legacyCard');
-  const legacyChipsEl = q('legacyChips');
   const legacyChipsEl = q('legacyChips');
 
   // Tab 2 refs
@@ -2199,12 +2198,13 @@ function initExtension() {
           bindChk('stbmp_set_legacy_phone_tag', 'legacyPhoneTag', () => refreshOutput());
           bindChk('stbmp_set_auto_update', 'autoCheckUpdate', () => scheduleUpdateTimer());
 
-  const onMsgEvent = () => {
-    const res = detectContextChars(favorites);
-    detectedChars = res.names;
-    detectStatus = res.status;
-    renderCharsPage();
-  };
+          const modeEl = document.getElementById('stbmp_set_output_mode');
+          if (modeEl) {
+            modeEl.value = settings.outputMode || 'wb';
+            modeEl.addEventListener('change', () => {
+              settings.outputMode = modeEl.value;
+              draft.outputMode = modeEl.value;
+              saveSettings();
               saveDraft();
               renderAll();
             });
@@ -2251,7 +2251,7 @@ function initExtension() {
   const ctx = getSTContext();
   const onChatEvent = () => syncWithChatContext();
   const onMsgEvent = () => {
-    const res = detectContextChars();
+    const res = detectContextChars(favorites);
     detectedChars = res.names;
     detectStatus = res.status;
     renderCharsPage();
