@@ -13,7 +13,7 @@ import {
 import { downloadCompanionWorldbook } from './worldbook-builder.js';
 
 const EXT_KEY = 'st-body-mod-panel';
-const LOCAL_VERSION = '3.1.4';
+const LOCAL_VERSION = '3.1.5';
 const REPO_SLUG = 'GLQQX/st-body-mod-panel';
 const REPO_BRANCH = 'main';
 const STATE_LS_KEY = 'stbmp:ui:v3';
@@ -22,12 +22,12 @@ const FAVORITES_LS_KEY = 'stbmp:favorites:v3';
 const CUSTOM_PRESETS_LS_KEY = 'stbmp:presets:v3';
 const UPDATE_CHECK_LS_KEY = 'stbmp:update_check:v3';
 
-// 多源 manifest 检查地址（国内免梯镜像优先 + GitHub 兜底）
+// 多源 manifest 检查地址（并行请求并取最高版本，避免 CDN 旧缓存遮蔽新版本）
 const MANIFEST_SOURCES = [
-  `https://cdn.jsdelivr.net/gh/${REPO_SLUG}@${REPO_BRANCH}/manifest.json`,
-  `https://fastly.jsdelivr.net/gh/${REPO_SLUG}@${REPO_BRANCH}/manifest.json`,
-  `https://ghfast.top/https://raw.githubusercontent.com/${REPO_SLUG}/${REPO_BRANCH}/manifest.json`,
   `https://raw.githubusercontent.com/${REPO_SLUG}/${REPO_BRANCH}/manifest.json`,
+  `https://gh-proxy.com/https://raw.githubusercontent.com/${REPO_SLUG}/${REPO_BRANCH}/manifest.json`,
+  `https://ghfast.top/https://raw.githubusercontent.com/${REPO_SLUG}/${REPO_BRANCH}/manifest.json`,
+  `https://cdn.jsdelivr.net/gh/${REPO_SLUG}@${REPO_BRANCH}/manifest.json`,
 ];
 
 const DEFAULT_SETTINGS = {
@@ -357,22 +357,62 @@ function getCurrentChatSlotKey() {
 }
 
 /* ---------- 定时检查更新 & 自主拉取更新 ---------- */
+async function checkSTNativeExtensionVersion() {
+  const ctx = getSTContext();
+  const folder = detectExtensionInstallFolder();
+  const headers = (ctx && typeof ctx.getRequestHeaders === 'function')
+    ? ctx.getRequestHeaders()
+    : { 'Content-Type': 'application/json' };
+  const nameCandidates = folder.startsWith('third-party/')
+    ? [folder, folder.replace(/^third-party\//, '')]
+    : [`third-party/${folder}`, folder];
+
+  for (const extensionName of nameCandidates) {
+    for (const global of [false, true]) {
+      try {
+        const resp = await fetch('/api/extensions/version', {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({ extensionName, global }),
+        });
+        if (!resp.ok) continue;
+        const data = await resp.json().catch(() => null);
+        if (data && typeof data.isUpToDate === 'boolean') {
+          return { ok: true, isUpToDate: data.isUpToDate, commitHash: data.currentCommitHash || '' };
+        }
+      } catch (e) {}
+    }
+  }
+  return { ok: false, isUpToDate: true };
+}
+
 async function fetchRemoteManifest() {
   const ts = Date.now();
-  for (const baseUrl of MANIFEST_SOURCES) {
-    try {
+  const results = await Promise.allSettled(
+    MANIFEST_SOURCES.map(async (baseUrl) => {
       const sep = baseUrl.includes('?') ? '&' : '?';
       const ctrl = new AbortController();
       const timer = setTimeout(() => ctrl.abort(), 7000);
-      const resp = await fetch(`${baseUrl}${sep}t=${ts}`, { signal: ctrl.signal, cache: 'no-store' });
-      clearTimeout(timer);
-      if (!resp.ok) continue;
-      const data = await resp.json();
-      if (data && data.version) {
-        return { ok: true, manifest: data, source: baseUrl };
+      try {
+        const resp = await fetch(`${baseUrl}${sep}t=${ts}`, { signal: ctrl.signal, cache: 'no-store' });
+        if (!resp.ok) throw new Error('HTTP ' + resp.status);
+        const data = await resp.json();
+        if (!data || !data.version) throw new Error('no version');
+        return { manifest: data, source: baseUrl };
+      } finally {
+        clearTimeout(timer);
       }
-    } catch (e) {}
+    })
+  );
+
+  let best = null;
+  for (const r of results) {
+    if (r.status !== 'fulfilled') continue;
+    if (!best || compareSemver(r.value.manifest.version, best.manifest.version) > 0) {
+      best = r.value;
+    }
   }
+  if (best) return { ok: true, manifest: best.manifest, source: best.source };
   return { ok: false, manifest: null, source: '' };
 }
 
@@ -1618,27 +1658,40 @@ function initExtension() {
     }
 
     if (manual) tip('正在检查更新…', null);
-    const res = await fetchRemoteManifest();
-    if (!res.ok) {
+    const [stRes, manifestRes] = await Promise.all([
+      checkSTNativeExtensionVersion(),
+      fetchRemoteManifest(),
+    ]);
+
+    if (!stRes.ok && !manifestRes.ok) {
       const msg = `检查更新失败（当前 v${LOCAL_VERSION}），请检查网络`;
       updateSettingsUpdateBox(msg, false);
       if (manual) tip('检查更新失败，请稍后重试', false);
       return;
     }
 
-    const remoteVer = String(res.manifest.version || '');
-    saveJson(UPDATE_CHECK_LS_KEY, { ts: now, remoteVersion: remoteVer });
+    const remoteVer = manifestRes.ok ? String(manifestRes.manifest.version || '') : '';
+    const hasNewSemver = !!remoteVer && compareSemver(remoteVer, LOCAL_VERSION) > 0;
+    const hasNewCommit = stRes.ok && stRes.isUpToDate === false;
 
-    if (compareSemver(remoteVer, LOCAL_VERSION) > 0) {
-      remoteUpdateInfo = { version: remoteVer, source: res.source };
-      showUpdateNotice(remoteVer);
+    saveJson(UPDATE_CHECK_LS_KEY, { ts: now, remoteVersion: remoteVer || (hasNewCommit ? 'new' : LOCAL_VERSION) });
+
+    if (hasNewSemver || hasNewCommit) {
+      const labelVer = hasNewSemver ? remoteVer : '最新版';
+      remoteUpdateInfo = { version: labelVer, source: manifestRes.source || 'SillyTavern Git' };
+      showUpdateNotice(labelVer);
       if (manual) {
-        tip(`发现新版本 v${remoteVer}，可直接点上方「拉取更新」`, true);
+        tip(`发现更新（${hasNewSemver ? 'v' + remoteVer : '有新提交'}），可直接点上方「拉取更新」`, true);
       }
     } else {
       remoteUpdateInfo = null;
       ball.classList.remove('stbmp-has-update');
       updateBanner.classList.remove('show');
+      if (headUpdBtn) {
+        headUpdBtn.textContent = '🔄';
+        headUpdBtn.style.borderColor = '';
+        headUpdBtn.style.color = '';
+      }
       updateSettingsUpdateBox(`已是最新版本（当前 v${LOCAL_VERSION}）`, false);
       if (manual) tip(`已是最新版本 v${LOCAL_VERSION}`, true);
     }
